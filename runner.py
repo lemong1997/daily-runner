@@ -54,6 +54,19 @@ def reward(x):
     return re.sub(r"<(cardlist|proplist|chipbag)></\1>|<(\w+)>0</\2>|<dropid>\d+</dropid>", "", a.group(0))[:300] if a else ""
 
 
+def client_version():
+    """The server refuses requests from an outdated client version, so follow the published one."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(BASE + "/game/version", headers={"User-Agent": "Dalvik/2.1.0"}), timeout=20) as r:
+            m = re.search(r'"clientVersion":\s*"([^"]+)"', r.read().decode("utf-8", "replace"))
+            return m.group(1) if m else "3.0"
+    except Exception:
+        return "3.0"
+
+
+VERSION = client_version()
+
+
 class Client:
     def __init__(self):
         self.uid = self.sid = None
@@ -71,7 +84,7 @@ class Client:
         raise Stop("network: " + type(last).__name__)
 
     def login(self):
-        x = self._post("/xk_w_login", {"Cmd": 2, "Version": "2.7", "Session": "", "ServerID": ZONE, "Uid": 0, "UserName": USER, "Password": PASS})
+        x = self._post("/xk_w_login", {"Cmd": 2, "Version": VERSION, "Session": "", "ServerID": ZONE, "Uid": 0, "UserName": USER, "Password": PASS})
         if code(x) != "0": raise Stop("login refused " + code(x))
         self.uid, self.sid = g(x, "userid"), g(x, "session")
         y = self.call("/rl_w_login2", 1)
@@ -80,7 +93,7 @@ class Client:
 
     def call(self, path, cmd, **extra):
         p = {"Cmd": cmd, "Uid": self.uid, "Session": self.sid, "Clinettime": time.strftime("%Y/%m/%d %X %A"),
-             "Platform": "android", "Version": "2.7", "Pt": 1503, "ServerID": ZONE, "GroupID": 3}
+             "Platform": "android", "Version": VERSION, "Pt": 1503, "ServerID": ZONE, "GroupID": 3}
         p.update(extra)
         x = self._post(path, p)
         time.sleep(PACE)

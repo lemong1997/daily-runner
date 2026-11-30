@@ -2,8 +2,12 @@ name: clock
 
 on:
   workflow_dispatch:
+    inputs:
+      after:
+        description: slot that has just been started (HH:MM)
+        default: ""
   schedule:
-    - cron: "40 */6 * * *"
+    - cron: "*/20 * * * *"
 
 permissions:
   actions: write
@@ -19,9 +23,11 @@ jobs:
     steps:
       - name: wait for next slot
         id: slot
+        env:
+          AFTER: ${{ github.event.inputs.after }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import time
+          import time, os
           # local time is UTC+7
           SLOTS = [("02:00", "train"), ("02:40", "routine"), ("04:20", "routine"), ("06:20", "routine"),
                    ("08:20", "routine"), ("10:20", "routine"), ("12:25", "window"), ("13:10", "routine"),
@@ -31,18 +37,19 @@ jobs:
           best = None
           for hm, mode in SLOTS:
               h, m = map(int, hm.split(":")); d = (h * 60 + m - cur) % 1440
-              if d < 2: d += 1440
-              if best is None or d < best[0]: best = (d, mode)
+              if hm == os.environ.get("AFTER", "") and d < 5: d += 1440
+              if best is None or d < best[0]: best = (d, mode, hm)
           time.sleep(max(0, best[0] * 60 - t.tm_sec))
-          print("mode=" + best[1])
+          print("mode=" + best[1]); print("slot=" + best[2])
           PY
       - name: start
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           MODE: ${{ steps.slot.outputs.mode }}
+          SLOT: ${{ steps.slot.outputs.slot }}
         run: |
           api() { curl -sS -m 30 -o /dev/null -w "%{http_code} " -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$REPO/actions/workflows/$1/dispatches" -d "$2"; }
           echo "slot: $MODE  utc: $(date -u '+%H:%M:%S')"
           api jobs.yml "{\"ref\":\"main\",\"inputs\":{\"mode\":\"$MODE\"}}"
-          api clock.yml '{"ref":"main"}'
+          api clock.yml "{\"ref\":\"main\",\"inputs\":{\"after\":\"$SLOT\"}}"
