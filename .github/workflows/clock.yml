@@ -7,7 +7,7 @@ on:
         description: slot that has just been started (HH:MM)
         default: ""
   schedule:
-    - cron: "*/20 * * * *"
+    - cron: "7-59/20 * * * *"
 
 permissions:
   actions: write

@@ -526,6 +526,9 @@ def war():
 def training():
     """Double-exp pill, then replay the latest stage we can win; refill stamina with owned noodles only."""
     global PACE
+    prog = dict(re.findall(r'<task id="(\d+)" process="(\d+)"', C.call("/rl_r_dailytask", 1)))
+    if int(prog.get("1", "0")) >= 20 and os.environ.get("FORCE") != "1":
+        note("training: already done today, skipping"); return      # protects the pill and the budget from a repeated start
     lim = C.call("/rl_r_energy_limits", 1)
     tag = re.search(r"<ramen[^>]*>", lim)
     eats = int(attr(tag.group(0), "rest", "0")) if tag else 0
