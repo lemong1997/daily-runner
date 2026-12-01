@@ -12,7 +12,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DETAIL = open(os.path.join(HERE, "detail.log"), "a", encoding="utf-8")
 STATS = {}
 PACE = 0.5
-TRIES = int(os.environ.get("TRIES") or 10)     # how often to retry a fight we narrowly lose
+TRIES = int(os.environ.get("TRIES") or 30)     # how often to retry a fight we narrowly lose
 SKIP = {x.strip() for x in os.environ.get("SKIP", "").split(",") if x.strip()}
 
 
@@ -244,17 +244,39 @@ def tower():
     head = re.search(r"<duplist[^>]*>", d)
     if not head: return
     top = int(attr(head.group(0), "maxchap", "0"))
+    prog = {int(g(x, "chapid", "0")): gi(x, "process") for x in re.findall(r"<dup>(.*?)</dup>", d, re.S)}
     for ch in range(1, top + 1):                         # every floor of every tower can be fought once a day
-        for r in range(1, 8):
-            for attempt in range(TRIES if ch == top else 1):   # results vary from fight to fight: retry the frontier
+        frontier = ch == top
+        for r in range(max(1, prog.get(ch, 1)) if frontier else 1, 8):   # on the frontier tower "process" is the floor to fight next
+            won = False
+            for attempt in range(TRIES if frontier else 1):          # results vary from fight to fight: retry the frontier
                 x = C.call("/rl_w_dup", 3100, Chap=ch, Round=r)
                 m = re.search(r"<preview[^>]*>", x)
-                won = code(x) == "0" and m and attr(m.group(0), "result") == "1"
+                won = code(x) == "0" and bool(m) and attr(m.group(0), "result") == "1"
                 if won or code(x) != "0": break
             if not won:
-                if code(x) == "0": note("tower", ch, r, "lost")
+                if frontier: note("tower", ch, r, "not passed after", attempt + 1, "tries", code(x), g(x, "message"))
                 break
-            bump("tower"); note("tower", ch, r, reward(x))
+            bump("tower"); note("tower", ch, r, "won on try", attempt + 1, reward(x))
+
+
+def push():
+    """Main story frontier: a lost fight costs nothing, so retry it many times each run and keep going while we win."""
+    for _ in range(12):
+        m = re.search(r"<chapinfo[^>]*>", C.call("/rl_r_adventure", 1))
+        if not m: return
+        ch, st, pos = attr(m.group(0), "currentchap"), attr(m.group(0), "currentstage"), attr(m.group(0), "pos")
+        won = False
+        for attempt in range(TRIES):
+            x = C.call("/rl_w_pve", 3, ChapID=ch, StageID=st, Pos=pos, WastCashBoss=0)
+            f = re.search(r"<preview[^>]*>", x)
+            if code(x) != "0":
+                note("push stop", ch, st, pos, code(x), g(x, "message")); return
+            if not (f and attr(f.group(0), "result") == "0"):
+                won = True; break
+        if not won:
+            note("push: not passed", ch, st, pos, "after", TRIES, "tries"); return
+        bump("push"); note("push: won", ch, st, pos, "on try", attempt + 1, reward(x)[:120])
 
 
 # ---------------------------------------------------------------- stamina
@@ -704,6 +726,7 @@ def routine():
     for name, fn in (("spar", spar), ("prize", prize), ("claims", claims), ("freebies", freebies), ("extras", extras), ("tower", tower), ("ladder", ladder)):
         fn(); guard(name)
     if "story" in SKIP:
+        push(); guard("push")
         burn(); guard("burn"); packs()
     if "story" not in SKIP:
         story(); guard("story")
