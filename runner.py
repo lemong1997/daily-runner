@@ -284,18 +284,28 @@ def story(limit=60):
 
 
 def replay(ch, st, limit):
+    """Spend stamina on stages before (ch, st); when a stage has only its boss left, go one stage further back."""
     ch, st = (ch, st - 1) if st > 1 else (ch - 1, 1)
-    if ch < 1: return
+    backs = 0
     for _ in range(limit):
+        if ch < 1 or backs > 5: return
         s = C.call("/rl_r_next_story", 1, Chapter=ch, Stage=st)
         nodes = [n for n in re.findall(r"<node[^>]*>", s) if attr(n, "available") == "1" and attr(n, "boss") == "0"]
-        if not nodes: note("replay: nothing open in", ch, st); return
+        if not nodes:
+            ch, st = (ch, st - 1) if st > 1 else (ch - 1, 1); backs += 1; continue
         n = nodes[0]
         if me()["curaction"] < int(attr(n, "stamina_cost", "999")): return
         x = C.call("/rl_w_pve", 3, ChapID=ch, StageID=st, Pos=attr(n, "position_id"), WastCashBoss=0)
         if code(x) != "0":
             note("replay stop", code(x), g(x, "message")); return
         bump("replay"); note("replay", ch, st, attr(n, "position_id"), reward(x))
+
+
+def burn():
+    """Daytime: stamina must never sit at the cap, so spend what has regenerated (no refills, no pill)."""
+    if me()["curaction"] < 60: return
+    m = re.search(r"<chapinfo[^>]*>", C.call("/rl_r_adventure", 1))
+    if m: replay(int(attr(m.group(0), "currentchap")), int(attr(m.group(0), "currentstage")), 80)
 
 
 def noodles():
@@ -693,6 +703,8 @@ def prize():
 def routine():
     for name, fn in (("spar", spar), ("prize", prize), ("claims", claims), ("freebies", freebies), ("extras", extras), ("tower", tower), ("ladder", ladder)):
         fn(); guard(name)
+    if "story" in SKIP:
+        burn(); guard("burn"); packs()
     if "story" not in SKIP:
         story(); guard("story")
         packs()                                          # level rewards appear right after a level-up
