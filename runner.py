@@ -360,9 +360,11 @@ def spar():
     cand.sort(reverse=True)
     note("spar candidates", len(cand), "pills left today", pills_left, "top", cand[:3])
     hours = {h.strip() for h in os.environ.get("PILL_HOURS", "").split(",") if h.strip()}
-    if hours and str(time.gmtime(time.time() + 7 * 3600).tm_hour) not in hours:
-        pills_left = 0                                   # pills are kept for the hours when targets carry the most silver
-    if pills_left > 0 and os.environ.get("BUY_PILLS") == "1" and cand:
+    # outside the pill hours a pill is spent only on a rich target (expected take per fight >= BIG_TAKE),
+    # so that it is reached before it spends its silver
+    off = bool(hours) and str(time.gmtime(time.time() + 7 * 3600).tm_hour) not in hours
+    big = int(os.environ.get("BIG_TAKE") or 1000000)
+    if pills_left > 0 and not off and os.environ.get("BUY_PILLS") == "1" and cand:
         want = pills_left - stock.get("6", 0)            # full-refill pills cost 10 premium each; allowed by the player
         if want > 0:
             g0 = me()["gold"]
@@ -377,6 +379,7 @@ def spar():
         if pk <= 0:
             gid = next((i for i in ("6", "5") if stock.get(i, 0) > 0), None)
             if pills_left <= 0 or not gid: break
+            if off and cand[idx][0] * 0.0075 < big: break
             r = do("pill", "/rl_w_propuse", 1800, Goodsid=gid)
             if not r: break
             pills_left -= 1; stock[gid] -= 1
@@ -558,6 +561,7 @@ def war():
 def training():
     """Double-exp pill, then replay the latest stage we can win; refill stamina with owned noodles only."""
     global PACE
+    spar(); guard("spar")                                # first thing of the day: rich targets before they spend
     prog = dict(re.findall(r'<task id="(\d+)" process="(\d+)"', C.call("/rl_r_dailytask", 1)))
     if int(prog.get("1", "0")) >= 20 and os.environ.get("FORCE") != "1":
         note("training: already done today, skipping"); return      # protects the pill and the budget from a repeated start
