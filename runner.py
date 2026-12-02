@@ -379,7 +379,7 @@ def spar():
         if pk <= 0:
             gid = next((i for i in ("6", "5") if stock.get(i, 0) > 0), None)
             if pills_left <= 0 or not gid: break
-            if off and cand[idx][0] * 0.0075 < big: break
+            if off and cand[idx][0] < big: break               # listed figure is the take per fight
             r = do("pill", "/rl_w_propuse", 1800, Goodsid=gid)
             if not r: break
             pills_left -= 1; stock[gid] -= 1
