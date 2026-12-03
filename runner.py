@@ -3,7 +3,7 @@
 Config comes from environment variables (BASE_URL, ACCT_USER, ACCT_PASS, ACCT_ZONE).
 Public output is limited to step names and counters; details go to detail.log.
 """
-import csv, os, re, sys, time, urllib.parse, urllib.request
+import csv, os, re, sys, time, urllib.parse, urllib.request, itertools
 
 BASE = os.environ["BASE_URL"].rstrip("/")
 USER, PASS, ZONE = os.environ["ACCT_USER"], os.environ["ACCT_PASS"], os.environ.get("ACCT_ZONE", "1")
@@ -230,6 +230,151 @@ def extras():
             left -= 1
 
 
+# ---------------------------------------------------------------- line-up (order of the team against one opponent)
+# A fight is a chain of duels in slot order: our attack is spent against their defence, the survivor meets the next card.
+# Element cycle 1>2>3>5>4>1: an attacker facing the element that beats it loses part of its attack,
+# an attacker that beats the defender gains a share of the defender's defence.  So the order matters.
+BEATS = {(1, 2), (2, 3), (3, 5), (5, 4), (4, 1)}
+SLOT_FIELDS = (("weaponid", 2301), ("armorid", 2302), ("decoratorid", 2303), ("markid", 2304), ("ninjintsu1seq", 2305),
+               ("ninjintsu2seq", 2306), ("ninjintsu3seq", 2307), ("ninjintsu4seq", 2308))
+SHIFT_AFTER = int(os.environ.get("SHIFT_AFTER") or 30)   # tries with the player's own order before the bot reorders
+
+
+def lineup():
+    x = C.call("/rl_r_ninjalist", 1)
+    m = re.search(r"<ninjalist>(.*?)</ninjalist>", x, re.S)
+    if code(x) != "0" or not m: raise Stop("line-up unreadable")
+    return [{k: gi(n, k) for k in ("seq", "ninjaid") + tuple(f for f, _ in SLOT_FIELDS)} for n in re.findall(r"<ninja>(.*?)</ninja>", m.group(1), re.S)]
+
+
+def slot_set(cmd, seq, old, new):
+    x = C.call("/rl_w_ninjalist", cmd, TeamId=0, Seq=seq, OldID=old, NewID=new)
+    if code(x) != "0": raise Stop("line-up step refused %s %s" % (cmd, code(x)))
+
+
+def swap_slots(a, b, spare):
+    """Exchange everything two slots hold: the card, its three items, its seal and its four techniques."""
+    slots = {s["seq"]: s for s in lineup()}
+    A, B = slots[a], slots[b]
+    def pieces(fields):
+        for f, cmd in fields:
+            va, vb = A[f], B[f]
+            if va == vb: continue
+            if va: slot_set(cmd, b, vb, va)              # equipping a piece worn elsewhere moves it; the old piece goes to the bag
+            if vb: slot_set(cmd, a, 0, vb)
+    seal = [x for x in SLOT_FIELDS if x[0] == "markid"]
+    pieces(seal)                                         # first: if this is refused, nothing else has moved yet
+    slot_set(2300, b, B["ninjaid"], spare)               # a card cannot be moved directly: go through a spare one
+    slot_set(2300, a, A["ninjaid"], B["ninjaid"])
+    slot_set(2300, b, spare, A["ninjaid"])
+    pieces([x for x in SLOT_FIELDS if x[0] != "markid"])
+    now = {s["seq"]: s for s in lineup()}
+    keys = ("ninjaid",) + tuple(f for f, _ in SLOT_FIELDS)
+    if any(now[a][k] != B[k] or now[b][k] != A[k] for k in keys): raise Stop("line-up differs from plan")
+
+
+def arrange(order):
+    """Put the cards (bag ids) into the first slots in the given order, each with its own gear."""
+    bag = C.call("/rl_r_next_bag", 1)
+    cur = lineup()
+    used = {s["ninjaid"] for s in cur}
+    spare = next((gi(c, "seq") for c in re.findall(r"<card>(.*?)</card>", bag, re.S) if g(c, "type") == "1" and gi(c, "seq") not in used), 0)
+    if not spare: raise Stop("no spare card for line-up")
+    filled = [s["seq"] for s in cur if s["ninjaid"]]
+    for seq, want in zip(filled, order):
+        now = {s["seq"]: s["ninjaid"] for s in lineup()}
+        if now[seq] == want: continue
+        other = next(k for k, v in now.items() if v == want)
+        swap_slots(seq, other, spare)
+
+
+def settle(snap):
+    """Bring the team back to a saved state exactly: card order first, then every single piece."""
+    arrange([s["ninjaid"] for s in snap if s["ninjaid"]])
+    want = {s["seq"]: s for s in snap}
+    for f, cmd in SLOT_FIELDS:
+        for seq in sorted(want, key=lambda q: -want[q][f]):          # wanted pieces first (a move empties its old slot)
+            have = next(s[f] for s in lineup() if s["seq"] == seq)   # read again each time: earlier moves change other slots
+            if have != want[seq][f]: slot_set(cmd, seq, have, want[seq][f])
+    now = lineup()
+    if now != snap: raise Stop("line-up not restored")
+
+
+def sides(x):
+    """Our cards (bag id, expected attack, element) and theirs (defence, element) as one fight reported them."""
+    def cards(tag):
+        m = re.search(r"<%s><ninjalist>(.*?)</ninjalist>" % tag, x, re.S)
+        return re.findall(r"<ninja>(.*?)</ninja>", m.group(1), re.S) if m else []
+    mine = [(gi(n, "bagid"), (gi(n, "low") + gi(n, "high")) / 2, gi(n, "attri")) for n in cards("killer")]
+    foes = [(gi(n, "end") or gi(n, "high"), gi(n, "attri")) for n in cards("guard")]
+    return mine, foes
+
+
+def outcome(mine, foes):
+    """Expected margin of the duel chain: positive = attack left over after their last card falls."""
+    i = j = 0
+    A, D = mine[0][1], foes[0][0]
+    while True:
+        pair = (mine[i][2], foes[j][1])
+        hit = A * 0.65 if (pair[1], pair[0]) in BEATS else A + 0.15 * D if pair in BEATS else A
+        if hit > D:
+            A = hit - D; j += 1
+            if j == len(foes): return A + sum(m[1] for m in mine[i + 1:])
+            D = foes[j][0]
+        else:
+            D -= hit; i += 1
+            if i == len(mine): return -(D + sum(f[0] for f in foes[j + 1:]))
+            A = mine[i][1]
+
+
+def best_order(x):
+    mine, foes = sides(x)
+    if not mine or not foes or len(mine) > 8: return None
+    base = outcome(mine, foes)
+    top = max(itertools.permutations(mine), key=lambda p: outcome(p, foes))
+    gain = outcome(top, foes) - base
+    note("line-up: now", [m[0] for m in mine], "margin", int(base), "best", [m[0] for m in top], "margin", int(base + gain),
+         "elements", [m[2] for m in top], "vs", [f[1] for f in foes])
+    return [m[0] for m in top] if gain > 0.02 * sum(f[0] for f in foes) else None
+
+
+def beaten(x):
+    m = re.search(r"<preview[^>]*>", x)
+    return not m or attr(m.group(0), "result") != "1"
+
+
+def fell(x):
+    m = re.search(r"<preview[^>]*>", x)
+    return bool(m) and attr(m.group(0), "result") == "0"
+
+
+def siege(fight, lost):
+    """Retry one fight up to TRIES times; after SHIFT_AFTER losses reorder the team against this opponent.
+    The player's own order is always put back afterwards."""
+    home, x, n = None, "", 0
+    try:
+        for n in range(1, TRIES + 1):
+            x = fight()
+            if code(x) != "0" or not lost(x): return x, n
+            if n == SHIFT_AFTER and os.environ.get("SHIFT", "1") != "0":
+                order = best_order(x)
+                if order:
+                    home = lineup()
+                    note("line-up: player state", home, "-> trying", order)
+                    try:
+                        arrange(order)
+                    except Stop as e:
+                        note("line-up: change not possible,", e)
+        return x, n
+    finally:
+        if home:
+            try:
+                settle(home)
+            except Exception:                            # session lost in the middle: sign in again, the order must go back
+                C.login(); settle(home)
+            note("line-up: player state restored")
+
+
 # ---------------------------------------------------------------- towers ("Battles")
 def tower():
     d = C.call("/rl_r_dup", 7002)
@@ -248,16 +393,12 @@ def tower():
     for ch in range(1, top + 1):                         # every floor of every tower can be fought once a day
         frontier = ch == top
         for r in range(max(1, prog.get(ch, 1)) if frontier else 1, 8):   # on the frontier tower "process" is the floor to fight next
-            won = False
-            for attempt in range(TRIES if frontier else 1):          # results vary from fight to fight: retry the frontier
-                x = C.call("/rl_w_dup", 3100, Chap=ch, Round=r)
-                m = re.search(r"<preview[^>]*>", x)
-                won = code(x) == "0" and bool(m) and attr(m.group(0), "result") == "1"
-                if won or code(x) != "0": break
-            if not won:
-                if frontier: note("tower", ch, r, "not passed after", attempt + 1, "tries", code(x), g(x, "message"))
+            fight = lambda: C.call("/rl_w_dup", 3100, Chap=ch, Round=r)
+            x, tries = siege(fight, beaten) if frontier else (fight(), 1)    # results vary from fight to fight: retry the frontier
+            if code(x) != "0" or beaten(x):
+                if frontier: note("tower", ch, r, "not passed after", tries, "tries", code(x), g(x, "message"))
                 break
-            bump("tower"); note("tower", ch, r, "won on try", attempt + 1, reward(x))
+            bump("tower"); note("tower", ch, r, "won on try", tries, reward(x))
 
 
 def push():
@@ -266,17 +407,12 @@ def push():
         m = re.search(r"<chapinfo[^>]*>", C.call("/rl_r_adventure", 1))
         if not m: return
         ch, st, pos = attr(m.group(0), "currentchap"), attr(m.group(0), "currentstage"), attr(m.group(0), "pos")
-        won = False
-        for attempt in range(TRIES):
-            x = C.call("/rl_w_pve", 3, ChapID=ch, StageID=st, Pos=pos, WastCashBoss=0)
-            f = re.search(r"<preview[^>]*>", x)
-            if code(x) != "0":
-                note("push stop", ch, st, pos, code(x), g(x, "message")); return
-            if not (f and attr(f.group(0), "result") == "0"):
-                won = True; break
-        if not won:
-            note("push: not passed", ch, st, pos, "after", TRIES, "tries"); return
-        bump("push"); note("push: won", ch, st, pos, "on try", attempt + 1, reward(x)[:120])
+        x, tries = siege(lambda: C.call("/rl_w_pve", 3, ChapID=ch, StageID=st, Pos=pos, WastCashBoss=0), fell)
+        if code(x) != "0":
+            note("push stop", ch, st, pos, code(x), g(x, "message")); return
+        if fell(x):
+            note("push: not passed", ch, st, pos, "after", tries, "tries"); return
+        bump("push"); note("push: won", ch, st, pos, "on try", tries, reward(x)[:120])
 
 
 # ---------------------------------------------------------------- stamina
