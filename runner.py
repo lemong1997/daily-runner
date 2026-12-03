@@ -589,35 +589,34 @@ def training():
         return True
 
     targets = scan_bosses() if os.environ.get("HUNT", "1") != "0" else []
-    boosted = os.environ.get("BOOST", "1") != "0" and bool(do("x2", "/rl_w_propuse", 1800, Goodsid=32))
-    until = time.time() + 295
     PACE = 0.15
-    if targets:
+    if targets:                                          # card bosses first: they are for cards, not for exp
         try:
             hunt_fight(targets, refill)
         finally:
             PACE = 0.15
+    # the pill goes in only now, so all of its five minutes are spent on ordinary nodes (best exp per stamina)
+    boosted = os.environ.get("BOOST", "1") != "0" and bool(do("x2", "/rl_w_propuse", 1800, Goodsid=32))
+    until = time.time() + 295
     stamina = me()["curaction"]
     backs = tries = 0
     try:
         while backs <= 4 and ch >= 1:
             s = C.call("/rl_r_next_story", 1, Chapter=ch, Stage=st)
-            nodes = [n for n in re.findall(r"<node[^>]*>", s) if attr(n, "available") == "1"]
+            nodes = [n for n in re.findall(r"<node[^>]*>", s) if attr(n, "available") == "1" and attr(n, "boss") == "0"]
             if not nodes:
                 note("training: nothing open in", ch, st); ch, st = (ch, st - 1) if st > 1 else (ch - 1, 1); backs += 1; continue
             n = nodes[0]; cost = int(attr(n, "stamina_cost", "999"))
             if stamina < cost:
-                if boosted and time.time() > until:
-                    note("training: boost over, keeping remaining noodles"); break
-                if not refill():
+                if not refill():                         # every refill of the day is used, boosted or not
                     note("training: out of stamina and refills"); break
                 stamina = me()["curaction"]
                 continue
             x = C.call("/rl_w_pve", 3, ChapID=ch, StageID=st, Pos=attr(n, "position_id"), WastCashBoss=0)
             f = re.search(r"<preview[^>]*>", x)
             lost = code(x) != "0" or (f and attr(f.group(0), "result") == "0")
-            if lost and code(x) == "0" and backs == 0 and tries < TRIES:
-                tries += 1; continue                     # a lost fight costs nothing: try the frontier again
+            if lost and code(x) == "0" and backs == 0 and tries < 2:
+                tries += 1; continue                     # frontier retries belong to the routine runs, not to the boost
             if lost:                                     # cannot win here: step back one stage
                 note("training: cannot pass", ch, st, attr(n, "position_id"), code(x), g(x, "message"))
                 ch, st = (ch, st - 1) if st > 1 else (ch - 1, 1); backs += 1; continue
