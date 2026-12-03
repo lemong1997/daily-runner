@@ -12,7 +12,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DETAIL = open(os.path.join(HERE, "detail.log"), "a", encoding="utf-8")
 STATS = {}
 PACE = 0.5
-TRIES = int(os.environ.get("TRIES") or 30)     # how often to retry a fight we narrowly lose
+TRIES = int(os.environ.get("TRIES") or 300)     # how often to retry a fight we narrowly lose
 SKIP = {x.strip() for x in os.environ.get("SKIP", "").split(",") if x.strip()}
 
 
@@ -315,7 +315,7 @@ def replay(ch, st, limit):
         nodes = [n for n in re.findall(r"<node[^>]*>", s) if attr(n, "available") == "1" and attr(n, "boss") == "0"]
         if not nodes:
             ch, st = (ch, st - 1) if st > 1 else (ch - 1, 1); backs += 1; continue
-        n = nodes[0]
+        n = max(nodes, key=lambda q: int(attr(q, "position_id", "0")))
         if me()["curaction"] < int(attr(n, "stamina_cost", "999")): return
         x = C.call("/rl_w_pve", 3, ChapID=ch, StageID=st, Pos=attr(n, "position_id"), WastCashBoss=0)
         if code(x) != "0":
@@ -589,15 +589,14 @@ def training():
         return True
 
     targets = scan_bosses() if os.environ.get("HUNT", "1") != "0" else []
+    boosted = os.environ.get("BOOST", "1") != "0" and bool(do("x2", "/rl_w_propuse", 1800, Goodsid=32))
+    until = time.time() + 295
     PACE = 0.15
-    if targets:                                          # card bosses first: they are for cards, not for exp
+    if targets:
         try:
             hunt_fight(targets, refill)
         finally:
             PACE = 0.15
-    # the pill goes in only now, so all of its five minutes are spent on ordinary nodes (best exp per stamina)
-    boosted = os.environ.get("BOOST", "1") != "0" and bool(do("x2", "/rl_w_propuse", 1800, Goodsid=32))
-    until = time.time() + 295
     stamina = me()["curaction"]
     backs = tries = 0
     try:
@@ -606,7 +605,8 @@ def training():
             nodes = [n for n in re.findall(r"<node[^>]*>", s) if attr(n, "available") == "1" and attr(n, "boss") == "0"]
             if not nodes:
                 note("training: nothing open in", ch, st); ch, st = (ch, st - 1) if st > 1 else (ch - 1, 1); backs += 1; continue
-            n = nodes[0]; cost = int(attr(n, "stamina_cost", "999"))
+            n = max(nodes, key=lambda q: int(attr(q, "position_id", "0")))   # later nodes pay more exp
+            cost = int(attr(n, "stamina_cost", "999"))
             if stamina < cost:
                 if not refill():                         # every refill of the day is used, boosted or not
                     note("training: out of stamina and refills"); break
