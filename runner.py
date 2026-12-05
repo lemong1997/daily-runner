@@ -329,7 +329,8 @@ def outcome(mine, foes):
 
 def best_order(x):
     mine, foes = sides(x)
-    if not mine or not foes or len(mine) > 8: return None
+    if not mine or not foes or len(mine) > 8:
+        note("line-up: fight not readable", len(mine), len(foes), re.sub(r"<roundlist>.*", "", x, flags=re.S)[:2500]); return None
     base = outcome(mine, foes)
     top = max(itertools.permutations(mine), key=lambda p: outcome(p, foes))
     gain = outcome(top, foes) - base
@@ -441,16 +442,24 @@ def story(limit=60):
             note("story: frontier not passable now, replaying earlier stage"); replay(int(ch), int(st), limit); return
 
 
+def back(ch, st):
+    """The stage before (ch, st): the previous chapter is entered at its last stage, not its first."""
+    if st > 1: return ch, st - 1
+    if ch <= 1: return 0, 0
+    ids = [int(i) for i in re.findall(r'<stage id="(\d+)" unlocked="1"', C.call("/rl_r_next_story", 1, Chapter=ch - 1, Stage=1))]
+    return ch - 1, max(ids or [1])
+
+
 def replay(ch, st, limit):
     """Spend stamina on stages before (ch, st); when a stage has only its boss left, go one stage further back."""
-    ch, st = (ch, st - 1) if st > 1 else (ch - 1, 1)
+    ch, st = back(ch, st)
     backs = 0
     for _ in range(limit):
-        if ch < 1 or backs > 5: return
+        if ch < 1 or backs > 60: return
         s = C.call("/rl_r_next_story", 1, Chapter=ch, Stage=st)
         nodes = [n for n in re.findall(r"<node[^>]*>", s) if attr(n, "available") == "1" and attr(n, "boss") == "0"]
         if not nodes:
-            ch, st = (ch, st - 1) if st > 1 else (ch - 1, 1); backs += 1; continue
+            ch, st = back(ch, st); backs += 1; continue
         n = max(nodes, key=lambda q: int(attr(q, "position_id", "0")))
         if me()["curaction"] < int(attr(n, "stamina_cost", "999")): return
         x = C.call("/rl_w_pve", 3, ChapID=ch, StageID=st, Pos=attr(n, "position_id"), WastCashBoss=0)
@@ -736,11 +745,11 @@ def training():
     stamina = me()["curaction"]
     backs = tries = 0
     try:
-        while backs <= 4 and ch >= 1:
+        while backs <= 80 and ch >= 1:
             s = C.call("/rl_r_next_story", 1, Chapter=ch, Stage=st)
             nodes = [n for n in re.findall(r"<node[^>]*>", s) if attr(n, "available") == "1" and attr(n, "boss") == "0"]
             if not nodes:
-                note("training: nothing open in", ch, st); ch, st = (ch, st - 1) if st > 1 else (ch - 1, 1); backs += 1; continue
+                note("training: nothing open in", ch, st); ch, st = back(ch, st); backs += 1; continue
             n = max(nodes, key=lambda q: int(attr(q, "position_id", "0")))   # later nodes pay more exp
             cost = int(attr(n, "stamina_cost", "999"))
             if stamina < cost:
@@ -755,7 +764,7 @@ def training():
                 tries += 1; continue                     # frontier retries belong to the routine runs, not to the boost
             if lost:                                     # cannot win here: step back one stage
                 note("training: cannot pass", ch, st, attr(n, "position_id"), code(x), g(x, "message"))
-                ch, st = (ch, st - 1) if st > 1 else (ch - 1, 1); backs += 1; continue
+                ch, st = back(ch, st); backs += 1; continue
             pv = re.search(r"<pve[^>]*>", x)
             stamina = int(attr(pv.group(0), "curaction", str(stamina - cost))) if pv else stamina - cost
             bump("train"); note("train", ch, st, attr(n, "position_id"), "stamina", stamina, reward(x)[:120])
