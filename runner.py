@@ -329,10 +329,23 @@ def outcome(mine, foes):
 
 def best_order(x):
     mine, foes = sides(x)
-    if not mine or not foes or len(mine) > 8:
+    if not mine or not foes:
         note("line-up: fight not readable", len(mine), len(foes), re.sub(r"<roundlist>.*", "", x, flags=re.S)[:2500]); return None
     base = outcome(mine, foes)
-    top = max(itertools.permutations(mine), key=lambda p: outcome(p, foes))
+    if len(mine) <= 7:
+        top = max(itertools.permutations(mine), key=lambda p: outcome(p, foes))
+    else:                                                # too many orders to list: improve by exchanging two cards at a time
+        top, score = list(mine), base
+        while True:
+            best = None
+            for i in range(len(top)):
+                for j in range(i + 1, len(top)):
+                    top[i], top[j] = top[j], top[i]
+                    v = outcome(top, foes)
+                    if v > score + 1e-6 and (best is None or v > best[0]): best = (v, i, j)
+                    top[i], top[j] = top[j], top[i]
+            if not best: break
+            score, i, j = best; top[i], top[j] = top[j], top[i]
     gain = outcome(top, foes) - base
     note("line-up: now", [m[0] for m in mine], "margin", int(base), "best", [m[0] for m in top], "margin", int(base + gain),
          "elements", [m[2] for m in top], "vs", [f[1] for f in foes])
@@ -362,10 +375,14 @@ def siege(fight, lost):
                 if order:
                     home = lineup()
                     note("line-up: player state", home, "-> trying", order)
+                    pace = PACE
                     try:
+                        globals()["PACE"] = 0.15
                         arrange(order)
                     except Stop as e:
                         note("line-up: change not possible,", e)
+                    finally:
+                        globals()["PACE"] = pace
         return x, n
     finally:
         if home:
