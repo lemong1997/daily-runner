@@ -608,6 +608,38 @@ def upkeep(tasks):
         if need <= 0: break
 
 
+def grow():
+    """Growth of team cards, as the game's own auto mode does it: 4 stones per try until the wanted level.
+    GROW = "<level>:<stones per card>"; one card a day (the least grown one), small stones below level 5, big ones from there."""
+    spec = os.environ.get("GROW", "").strip()
+    if not spec: return
+    target, cap = (int(v) for v in spec.split(":"))
+    prog = dict(re.findall(r'<task id="(\d+)" process="(\d+)"', C.call("/rl_r_dailytask", 1)))
+    if int(prog.get("5", "0")) >= 5 and os.environ.get("FORCE") != "1": return              # already done today (by an earlier run or by the player)
+    best = None
+    for s in lineup():
+        if not s["ninjaid"]: continue
+        m = re.search(r"<growth[^>]*>", C.call("/rl_r_next_growth", 1, ReadyCard=s["ninjaid"]))
+        if not m: continue
+        lv = int(attr(m.group(0), "level", "0"))
+        if lv < min(target, int(attr(m.group(0), "maximum", "0"))) and (best is None or lv < best[0]): best = (lv, s["ninjaid"], m.group(0))
+    if not best:
+        note("grow: every team card is at", target); return
+    lv, card, head = best
+    stock = {7: int(attr(head, "stone_i", "0")), 8: int(attr(head, "stone_iii", "0"))}
+    start, spent, tries = lv, 0, 0
+    while lv < target and spent + 4 <= cap:
+        stone = 7 if lv < 5 else 8
+        if stock[stone] < 4: break
+        x = C.call("/rl_w_star", 1, ReadyCard=card, StarStoneID=stone, StarStoneNum=4, StarStoneExtID=0, StarStoneExtNum=0)
+        root = re.search(r"<RENLONG[^>]*>", x)
+        if code(x) != "0" or not root:
+            note("grow stop", code(x), g(x, "message")); break
+        lv = int(attr(root.group(0), "currentLevel", str(lv)))
+        stock[stone] -= 4; spent += 4; tries += 1; bump("grow")
+    note("grow: card", card, "level", start, "->", lv, "tries", tries, "stones used", spent, "left", stock)
+
+
 def trial():
     bag = C.call("/rl_r_next_bag", 1)
     order = [s for _, s in sorted(((gi(c, "level"), g(c, "seq")) for c in re.findall(r"<card>(.*?)</card>", bag, re.S)
@@ -900,6 +932,7 @@ def routine():
             story(); guard("story2"); packs()
     tasks = chests()
     upkeep(tasks); guard("upkeep")
+    grow(); guard("grow")
     trial(); guard("trial")
     chests()
     note("state", me())
