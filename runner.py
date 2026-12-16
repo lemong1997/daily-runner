@@ -897,7 +897,7 @@ def closing():
 
 
 def scan_bosses():
-    """Stage bosses whose featured reward is a whole 5-star card (fragments and keys do not count)."""
+    """Stage bosses whose featured reward is a whole 5-star character card (fragments, keys, techniques and equipment do not count)."""
     global PACE
     m = re.search(r"<chapinfo[^>]*>", C.call("/rl_r_adventure", 1))
     if not m: return []
@@ -914,6 +914,7 @@ def scan_bosses():
                     name = attr(feat, "name")
                     if attr(node, "boss") == "0" or attr(feat, "stars") != "5" or attr(node, "available") != "1": continue
                     if re.search(r"fragment|key", name, re.I): continue
+                    if attr(feat, "type") != "1": continue           # character cards only: no techniques, no equipment
                     out.append((ch, st, attr(node, "position_id"), attr(feat, "type"), attr(feat, "id"), name, int(attr(node, "replay_gold", "999"))))
     finally:
         PACE = 0.5
