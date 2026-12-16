@@ -661,6 +661,51 @@ def trial():
 
 
 # ---------------------------------------------------------------- timed window
+# ---------------------------------------------------------------- border (midday): soft-currency action on another village
+def border():
+    """One pass: collect finished rewards, clear intruders at home, and keep a soft-currency action running.
+    The paid action (mode 1) is never used.  Safe to call often; does nothing outside the opening hours."""
+    if os.environ.get("BORDER", "1") == "0": return
+    hour = time.gmtime(time.time() + 7 * 3600).tm_hour
+    u = C.call("/rl_r_frontiers_war_user_info", 1)
+    if code(u) != "0": return
+    for kind in (1, 2, 3, 4):                            # action reward, survival reward, yesterday's rank rewards
+        r = C.call("/rl_r_frontiers_war_recv_award", kind)
+        if code(r) == "0":
+            bump("border-reward"); note("border reward", kind, re.sub(r"\s+", " ", r)[60:400])
+    if not 12 <= hour < 15: return
+    gold = me()["gold"]
+    left = gi(u, "cleartimes_left")
+    foes = re.findall(r"<item[^>]*>", C.call("/rl_r_frontiers_war_enemy_info", 1))
+    for f in foes[:max(0, left)]:
+        uid = attr(f, "id")
+        if not uid: continue
+        r = C.call("/rl_r_frontiers_war_clear", 1, ToUid=uid, ForceClear=1)
+        bump("border-clear", code(r) == "0"); note("border clear", uid, code(r), g(r, "message"), re.sub(r"<roundlist>.*?</roundlist>", "", r, flags=re.S)[60:300])
+        if me()["gold"] != gold: raise Stop("border clear cost premium")
+        if code(r) != "0": break
+    st = re.search(r"<user_status>(.*?)</user_status>", u, re.S)
+    if st and gi(st.group(1), "status") != 0:
+        note("border: action running", gi(st.group(1), "status"), "village", gi(st.group(1), "to_country"), "elapsed", gi(st.group(1), "remaining_time")); return
+    w = C.call("/rl_r_warnew", 7200)
+    tag = re.search(r"<preview[^>]*>", w)
+    home = int(attr(tag.group(0), "myCountryID", "-1")) if tag else -1
+    allies = {int(i) for i in re.findall(r"<allicountryid>(\d+)</allicountryid>", w)}
+    best = None
+    for c in range(0, 5):
+        if c == home or c in allies: continue
+        x = C.call("/rl_r_frontiers_war_info", 1, Country=c)
+        if code(x) != "0": continue
+        hp, cost = gi(x, "remaining_hp"), gi(x, "wander_coin")
+        note("border village", c, "hp", hp, "/", gi(x, "total_hp"), "soft cost", cost, "paid cost", gi(x, "defiance_cash"))
+        if hp > 0 and cost <= int(os.environ.get("BORDER_MAX") or 5000000) and (best is None or hp > best[0]): best = (hp, c, cost)
+    if not best:
+        note("border: no village to act on"); return
+    r = C.call("/rl_r_frontiers_war_attack", 2, ToCountry=best[1], Switch=1)      # 2 = soft-currency action; 1 would be the paid one
+    bump("border", code(r) == "0"); note("border action on village", best[1], "cost", best[2], "->", code(r), g(r, "message"), re.sub(r"\s+", " ", r)[60:300])
+    if me()["gold"] != gold: raise Stop("border action cost premium")
+
+
 def window():
     def info():
         x = C.call("/rl_w_xiao", 1)
@@ -685,7 +730,10 @@ def window():
         if not do("boost", "/rl_w_xiao", 9, AddAttackType=1): break
     end = time.time() + rest + 30
     misses = earned = hits = best = 0
+    seen = 0
     while time.time() < end:
+        if time.time() - seen > 150:
+            seen = time.time(); border(); guard("border")
         r = C.call("/rl_w_xiao_war", 2)
         ok = code(r) == "0"
         bump("hit", ok)
@@ -727,9 +775,12 @@ def war():
             if time.time() - t0 > 900:
                 note("war: did not open", rest); return
             time.sleep(min(30, max(2, rest)))
+    lead = rest if open_ else 0                          # "open" is already set during the countdown to the first fight
+    if 0 < lead < 900:
+        note("war: countdown", lead); time.sleep(lead + 2)
     note("war open", x[:700])
     t0, fails, seen = time.time(), 0, 0
-    while time.time() - t0 < 50 * 60:
+    while time.time() - t0 < 46 * 60:
         x, open_, _ = info()
         if not open_: break
         u = (re.search(r"<user>.*?</user>", x, re.S) or [""])[0] if "<user>" in x else ""
@@ -743,10 +794,11 @@ def war():
         bump("war", ok)
         if seen < 6 or not ok:
             seen += 1; note("war hit", code(r), g(r, "message"), re.sub(r"<roundlist>.*?</roundlist>", "", r, flags=re.S)[:500])
-        if not ok:
+        if not ok:                                       # cooldown after a loss, or lives used up: keep coming back until the war closes
             fails += 1
-            if fails >= 8: break
-            time.sleep(10)
+            if fails % 12 == 0:
+                note("war state", (re.search(r"<user>.*?</user>", x, re.S) or [""])[0][:500] if "<user>" in x else x[:300])
+            time.sleep(20)
         guard("war")
     x, _, _ = info(); note("war done", (re.search(r"<user>.*?</user>", x, re.S) or [""])[0][:600] if "<user>" in x else x[:300])
     res = C.call("/rl_r_warresultnew", 8100); note("war result", res[:600])
@@ -920,7 +972,7 @@ def prize():
 
 
 def routine():
-    for name, fn in (("spar", spar), ("prize", prize), ("claims", claims), ("freebies", freebies), ("extras", extras), ("tower", tower), ("ladder", ladder)):
+    for name, fn in (("border", border), ("spar", spar), ("prize", prize), ("claims", claims), ("freebies", freebies), ("extras", extras), ("tower", tower), ("ladder", ladder)):
         fn(); guard(name)
     if "story" in SKIP:
         push(); guard("push")
@@ -932,6 +984,7 @@ def routine():
             story(); guard("story2"); packs()
     tasks = chests()
     upkeep(tasks); guard("upkeep")
+    border(); guard("border2")
     grow(); guard("grow")
     trial(); guard("trial")
     chests()
@@ -946,7 +999,7 @@ def main():
         print("held"); return
     try:
         C.login(); guard("start"); note("=== run", mode, me())
-        {"window": window, "war": war, "train": training, "close": closing, "hunt": hunt, "spar": spar}.get(mode, routine)()
+        {"window": window, "war": war, "border": border, "train": training, "close": closing, "hunt": hunt, "spar": spar}.get(mode, routine)()
         guard("end")
     except Stop as e:
         rc = 1; note("STOP", e); print("stopped:", str(e).split(":")[0])
