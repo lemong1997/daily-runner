@@ -35,6 +35,10 @@ jobs:
           PILL_HOURS: ${{ vars[format('PILL_HOURS_{0}', matrix.n)] }}
           BUY_PILLS: ${{ vars[format('BUY_PILLS_{0}', matrix.n)] }}
           GROW: ${{ vars[format('GROW_{0}', matrix.n)] }}
+          DRILL: ${{ vars[format('DRILL_{0}', matrix.n)] }}
+          OFFICE: ${{ vars[format('OFFICE_{0}', matrix.n)] }}
+          BORDER_PAID: ${{ vars[format('BORDER_PAID_{0}', matrix.n)] }}
+          TREE_MAX: ${{ vars[format('TREE_MAX_{0}', matrix.n)] }}
           PRIZE: ${{ vars[format('PRIZE_{0}', matrix.n)] }}
           PICKED: ${{ github.event.inputs.mode }}
           MAX_WAIT: ${{ github.event.inputs.wait }}

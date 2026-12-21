@@ -207,19 +207,6 @@ def extras():
         x = C.call("/rl_w_recruit", 1900, Type=1, Free=1)      # refused by the server until the free timer is ready
         note("draw", code(x), g(x, "message"), reward(x)[:120])
         if code(x) == "0": bump("draw")
-    need = 2 - int(prog.get("3", "0"))                         # seals: claim finished ones, then start ready ones; never pay to skip the timer
-    if need > 0:
-        p = C.call("/rl_r_next_plunder", 1)
-        seals = [(attr(t, "id"), attr(t, "state")) for t in re.findall(r"<seal [^>]*>", p)]
-        for cmd, state in ((2801, "complete"), (2800, "ready")):
-            for sid, st in seals:
-                if need <= 0 or st != state: continue
-                x = C.call("/rl_w_markchip", cmd, MarkID=sid, UseCash=0)
-                note("seal", cmd, sid, code(x), g(x, "message") or attr(x, "message"))
-                if code(x) == "0":
-                    bump("seal"); need -= 1
-                else:
-                    break
     left = 3 - int(prog.get("15", "0"))
     for gid in ("22",):                                        # only gold chests count for the daily task (seen 2026-11-27)
         while left > 0:
@@ -585,27 +572,149 @@ def ladder():
 def upkeep(tasks):
     prog = dict(re.findall(r'<task id="(\d+)" process="(\d+)"', tasks or ""))
     if me()["silver"] < 200000: return
-    if int(prog.get("18", "0")) < 1 or int(prog.get("20", "0")) < 3:
+    if int(prog.get("18", "0")) < 1:
         do("stock", "/rl_w_shopbuy", 1701, Packageid=1, Count=1)
-    need = 3 - int(prog.get("20", "0"))
-    if need <= 0: return
+
+
+
+# ---------------------------------------------------------------- daily chores on spare cards (never on the team)
+def stars():
+    with open(os.path.join(HERE, "cards.csv")) as f:
+        return {(r["kind"], r["id"]): int(r["q"]) for r in csv.DictReader(f)}
+
+
+def progress():
+    return {k: int(v) for k, v in re.findall(r'<task id="(\d+)" process="(\d+)"', C.call("/rl_r_dailytask", 1))}
+
+
+def spare_cards():
+    """Character cards that are in neither team, with their star rating; plus the one spare card kept as the practice card."""
+    q = stars()
+    nl = C.call("/rl_r_ninjalist", 1)
+    if code(nl) != "0": raise Stop("line-up unreadable")
+    used = {int(v) for v in re.findall(r"<(?:ninjaid|weaponid|armorid|decoratorid|markid|ninjintsu\dseq)>(\d+)<", nl)}
+    out = []
+    for c in re.findall(r"<card>(.*?)</card>", C.call("/rl_r_next_bag", 1), re.S):
+        if g(c, "type") != "1" or gi(c, "seq") in used: continue
+        out.append({"seq": gi(c, "seq"), "id": g(c, "id"), "q": q.get(("1", g(c, "id")), 0), "level": gi(c, "level"),
+                    "grow": gi(c, "starlevel"), "life": gi(c, "newlife"), "material": g(c, "id").startswith("1000")})
+    pool = [c for c in out if c["q"] == 3 and not c["material"]]
+    keep = max(pool, key=lambda c: (c["level"], c["grow"], -c["seq"])) if pool else None
+    return out, keep
+
+
+def fresh(c):
+    return c["level"] <= 1 and c["grow"] == 0 and c["life"] == 0 and not c["material"]
+
+
+def chores():
+    """Growth x5 with one small stone on the practice card, refine spare 3-star cards, level the practice card with low cards."""
+    prog = progress()
+    cards, keep = spare_cards()
+    if not keep:
+        note("chores: no spare 3-star card to practise on"); return
+    for _ in range(max(0, 5 - prog.get("5", 0))):
+        x = C.call("/rl_w_star", 1, ReadyCard=keep["seq"], StarStoneID=7, StarStoneNum=1, StarStoneExtID=0, StarStoneExtNum=0)
+        bump("grow1", code(x) == "0")
+        if code(x) != "0":
+            note("grow1 stop", code(x), g(x, "message")); break
+    if prog.get("7", 0) < 3:
+        three = [c["seq"] for c in cards if c["q"] == 3 and fresh(c) and c["seq"] != keep["seq"]]
+        four = [c["seq"] for c in cards if c["q"] == 4 and fresh(c)]
+        batch = three if len(three) >= 3 else three + four[:3 - len(three)]
+        done = 0
+        for i in range(0, len(batch), 20):
+            x = C.call("/rl_x_mystery_shop", 3, BagId="|".join(str(v) for v in batch[i:i + 20]))
+            if code(x) != "0":
+                note("refine stop", code(x), g(x, "message")); break
+            done += len(batch[i:i + 20]); bump("refine")
+        note("refine:", done, "cards (3-star", len(three), ", 4-star used", max(0, len(batch) - len(three)), ")")
+    # level-ups: three low cards at a time into the practice card; all 1-2 star spares may go
+    need = max(0, 3 - prog.get("20", 0))
+    mats = sorted((c for c in cards if c["seq"] != keep["seq"] and (c["material"] or (c["q"] in (1, 2) and fresh(c)))), key=lambda c: (c["q"], c["seq"]))
+    mats = [str(c["seq"]) for c in mats]
+    fed = 0
+    while len(mats) >= 3 and (need > 0 or os.environ.get("FEED_ALL", "1") == "1"):
+        size = 3 if need > 0 else min(30, len(mats))
+        lst = ",".join(mats[:size])
+        p = C.call("/rl_r_next_levelup", 1, SRCBagID=keep["seq"], EATCardsBagIDList=lst)
+        tag = re.search(r"<preview[^>]*>", p)
+        if code(p) != "0" or not tag or attr(tag.group(0), "applied_exp") != attr(tag.group(0), "material_exp"):
+            note("level-up stop: practice card cannot take more", code(p), g(p, "message")); break
+        if not do("levelup", "/rl_w_next_strengthen", 1, SRCBagID=keep["seq"], EATCardsBagIDList=lst, Quote=attr(tag.group(0), "quote")): break
+        mats = mats[size:]; fed += size; need -= 1
+    note("chores: practice card", keep["seq"], "fed", fed, "low cards; left", len(mats))
+
+
+def drill():
+    """Potential training on the chosen card: five plain rolls a day, and a roll is saved only when all three stats rise."""
+    want = [v.strip() for v in os.environ.get("DRILL", "").split(",") if v.strip()]
+    if not want: return
+    left = 5 - progress().get("12", 0)
+    if left <= 0: return
     bag = C.call("/rl_r_next_bag", 1)
-    cards = [(g(c, "type"), g(c, "id"), g(c, "seq"), gi(c, "level")) for c in re.findall(r"<card>(.*?)</card>", bag, re.S)]
-    mats = [s for t, i, s, _ in cards if t == "1" and i.startswith("1000")]
-    team = C.call("/rl_r_ninjalist", 1).split("<defenseninjalist>")[0]
-    seqs = {s for s in re.findall(r"<ninjaid>(\d+)", team) if s != "0"}
-    targets = sorted((lv, s) for t, i, s, lv in cards if t == "1" and s in seqs)
-    for lv, src in targets:
-        while need > 0 and len(mats) >= 3:
-            batch, mats = mats[:3], mats[3:]
-            lst = ",".join(batch)
-            p = C.call("/rl_r_next_levelup", 1, SRCBagID=src, EATCardsBagIDList=lst)
-            tag = re.search(r"<preview[^>]*>", p)
-            if code(p) != "0" or not tag or attr(tag.group(0), "applied_exp") != attr(tag.group(0), "material_exp"):
-                mats = batch + mats; break       # would waste material on this card: try the next one
-            if do("train", "/rl_w_next_strengthen", 1, SRCBagID=src, EATCardsBagIDList=lst, Quote=attr(tag.group(0), "quote")):
-                need -= 1
-        if need <= 0: break
+    found = [(gi(c, "starlevel"), gi(c, "seq")) for c in re.findall(r"<card>(.*?)</card>", bag, re.S) if g(c, "type") == "1" and g(c, "id") in want]
+    if not found:
+        note("drill: card not found"); return
+    card = max(found)[1]
+    saved = 0
+    for _ in range(left):
+        x = C.call("/rl_x_develop", 2, BagId=card, CostId=1)       # CostId 1 = one pill, no premium currency
+        tag = re.search(r"<add_num[^>]*>", x)
+        if code(x) != "0" or not tag:
+            note("drill stop", code(x), g(x, "message")); break
+        a, d, c = (int(attr(tag.group(0), k, "0")) for k in ("att", "def", "ckr"))
+        bump("drill")
+        if a > 0 and d > 0 and c > 0:
+            if do("drill-save", "/rl_x_develop", 3, BagId=card): saved += 1
+        note("drill", card, "roll", a, d, c, "saved" if a > 0 and d > 0 and c > 0 else "not saved")
+    note("drill: saved", saved)
+
+
+def seals(final=False):
+    """Two seals a day. Finished ones are claimed, complete sets are started (ten-minute timer, never skipped for a fee).
+    With today's two already claimed, sets are only started, so that tomorrow's are ready."""
+    need = 2 - progress().get("3", 0)
+    for round_ in range(2):
+        p = C.call("/rl_r_next_plunder", 1)
+        tags = re.findall(r"<seal [^>]*>", p)
+        state = lambda st: [attr(t, "id") for t in tags if attr(t, "state") == st]
+        for sid in state("ready"):
+            if need <= 0: break
+            x = C.call("/rl_w_markchip", 2801, MarkID=sid, UseCash=0)
+            note("seal claim", sid, code(x), g(x, "message") or attr(x, "message"))
+            if code(x) == "0":
+                bump("seal"); need -= 1
+        tags = re.findall(r"<seal [^>]*>", C.call("/rl_r_next_plunder", 1))
+        pending = len(state("waiting")) + len(state("ready"))      # already on the way for today or tomorrow
+        for sid in state("complete"):
+            if pending >= 2: break
+            x = C.call("/rl_w_markchip", 2800, MarkID=sid, UseCash=0)
+            note("seal start", sid, code(x), g(x, "message") or attr(x, "message"))
+            if code(x) != "0": break
+            pending += 1
+        if not final or need <= 0 or round_: return
+        rest = [int(attr(t, "resttime", "0") or 0) for t in re.findall(r"<seal [^>]*>", C.call("/rl_r_next_plunder", 1)) if attr(t, "state") == "waiting"]
+        if not rest or min(rest) > 660: return
+        time.sleep(min(rest) + 5)
+
+
+def office():
+    """Village position: take the daily officer pack when its timer is over; challenge for the position again if it was lost."""
+    seat = os.environ.get("OFFICE", "").strip()
+    x = C.call("/rl_r_countrynew", 7100)
+    if code(x) != "0": return
+    mine = next((i for i, u in re.findall(r"<offical><id>(\d+)</id><nick>[^<]*</nick><uid>(\d+)</uid>", x) if u == str(C.uid)), "")
+    if mine:
+        pack = re.search(r"<pack>(.*?)</pack>", x, re.S)
+        if pack and gi(pack.group(1), "canget") == 1:
+            do("office-pack", "/rl_w_countrynew", 4003, Offical=mine)
+        return
+    if not seat: return
+    gold = me()["gold"]
+    r = C.call("/rl_w_countrynew", 4002, Offical=seat)
+    bump("office-fight", code(r) == "0"); note("office: position lost, challenge", seat, code(r), g(r, "message"), re.sub(r"<roundlist>.*?</roundlist>", "", r, flags=re.S)[60:300])
+    if me()["gold"] != gold: raise Stop("office challenge cost premium")
 
 
 def grow():
@@ -701,9 +810,14 @@ def border():
         if hp > 0 and cost <= int(os.environ.get("BORDER_MAX") or 5000000) and (best is None or hp > best[0]): best = (hp, c, cost)
     if not best:
         note("border: no village to act on"); return
-    r = C.call("/rl_r_frontiers_war_attack", 2, ToCountry=best[1], Switch=1)      # 2 = soft-currency action; 1 would be the paid one
-    bump("border", code(r) == "0"); note("border action on village", best[1], "cost", best[2], "->", code(r), g(r, "message"), re.sub(r"\s+", " ", r)[60:300])
-    if me()["gold"] != gold: raise Stop("border action cost premium")
+    paid = os.environ.get("BORDER_PAID") == "1" and gi(u, "taunt_left") > 0      # the player asked for the paid action twice a day
+    price = gi(C.call("/rl_r_frontiers_war_info", 1, Country=best[1]), "defiance_cash") if paid else 0
+    r = C.call("/rl_r_frontiers_war_attack", 1 if paid else 2, ToCountry=best[1], Switch=1)      # 1 = paid action, 2 = soft-currency action
+    bump("border-paid" if paid else "border", code(r) == "0")
+    note("border", "paid action" if paid else "action", "on village", best[1], "cost", price if paid else best[2], "->", code(r), g(r, "message"), re.sub(r"\s+", " ", r)[60:300])
+    spent = gold - me()["gold"]
+    if spent > price: raise Stop("border action cost more premium than quoted")
+    if spent: globals()["GOLD"] = None
 
 
 def window():
@@ -879,9 +993,10 @@ def closing():
     global GOLD
     chests()
     before = me()["gold"]; paid = 0
+    most = int(os.environ.get("TREE_MAX") or 3)          # one free shake and two paid ones cover the daily task
     for _ in range(10):
         x = C.call("/rl_r_mtree", 0)
-        if code(x) != "0" or gi(x, "usedTimes") >= gi(x, "timesperday"): break
+        if code(x) != "0" or gi(x, "usedTimes") >= min(most, gi(x, "timesperday")): break
         free = gi(x, "freeTimes") > 0
         if not free and gi(x, "shake_cost", 999) > 10:
             note("tree: price above 10, leaving it"); break
@@ -973,7 +1088,8 @@ def prize():
 
 
 def routine():
-    for name, fn in (("border", border), ("spar", spar), ("prize", prize), ("claims", claims), ("freebies", freebies), ("extras", extras), ("tower", tower), ("ladder", ladder)):
+    seals(); guard("seals")
+    for name, fn in (("border", border), ("office", office), ("spar", spar), ("prize", prize), ("claims", claims), ("freebies", freebies), ("extras", extras), ("tower", tower), ("ladder", ladder)):
         fn(); guard(name)
     if "story" in SKIP:
         push(); guard("push")
@@ -986,6 +1102,9 @@ def routine():
     tasks = chests()
     upkeep(tasks); guard("upkeep")
     border(); guard("border2")
+    chores(); guard("chores")
+    drill(); guard("drill")
+    seals(final=True); guard("seals2")
     grow(); guard("grow")
     trial(); guard("trial")
     chests()
