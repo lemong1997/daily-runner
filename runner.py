@@ -673,29 +673,36 @@ def drill():
 
 
 def seals(final=False):
-    """Two seals a day. Finished ones are claimed, complete sets are started (ten-minute timer, never skipped for a fee).
-    With today's two already claimed, sets are only started, so that tomorrow's are ready."""
-    need = 2 - progress().get("3", 0)
-    for round_ in range(2):
+    """Every complete set is started (ten-minute timer, never skipped for a fee). A finished seal is claimed when its
+    fragments would still allow the next synthesis (a claim uses one of each), and then started again.
+    Other finished seals are kept in reserve and claimed only as far as today's two-claim task still needs them."""
+    def read():
         p = C.call("/rl_r_next_plunder", 1)
-        tags = re.findall(r"<seal [^>]*>", p)
-        state = lambda st: [attr(t, "id") for t in tags if attr(t, "state") == st]
-        for sid in state("ready"):
-            if need <= 0: break
-            x = C.call("/rl_w_markchip", 2801, MarkID=sid, UseCash=0)
-            note("seal claim", sid, code(x), g(x, "message") or attr(x, "message"))
-            if code(x) == "0":
-                bump("seal"); need -= 1
-        tags = re.findall(r"<seal [^>]*>", C.call("/rl_r_next_plunder", 1))
-        pending = len(state("waiting")) + len(state("ready"))      # already on the way for today or tomorrow
-        for sid in state("complete"):
-            if pending >= 2: break
+        return [(attr(h, "id"), attr(h, "state"), int(attr(h, "resttime", "0") or 0), [int(attr(f, "count", "0")) for f in re.findall(r"<fragment [^>]*>", body)])
+                for h, body in re.findall(r"(<seal [^>]*>)(.*?)</seal>", p, re.S)]
+    def start_all():
+        for sid, st, _, _ in read():
+            if st != "complete": continue
             x = C.call("/rl_w_markchip", 2800, MarkID=sid, UseCash=0)
             note("seal start", sid, code(x), g(x, "message") or attr(x, "message"))
             if code(x) != "0": break
-            pending += 1
+    def claim(sid, why):
+        x = C.call("/rl_w_markchip", 2801, MarkID=sid, UseCash=0)
+        note("seal claim", sid, why, code(x), g(x, "message") or attr(x, "message"))
+        if code(x) == "0": bump("seal")
+        return code(x) == "0"
+    need = 2 - progress().get("3", 0)
+    for round_ in range(2):
+        start_all()
+        ready = [(sid, cnt) for sid, st, _, cnt in read() if st == "ready"]
+        for sid, cnt in ready:
+            if cnt and min(cnt) >= 2 and claim(sid, "repeatable"): need -= 1
+        for sid, cnt in ready:
+            if need <= 0: break
+            if not (cnt and min(cnt) >= 2) and claim(sid, "for the daily task"): need -= 1
+        start_all()
         if not final or need <= 0 or round_: return
-        rest = [int(attr(t, "resttime", "0") or 0) for t in re.findall(r"<seal [^>]*>", C.call("/rl_r_next_plunder", 1)) if attr(t, "state") == "waiting"]
+        rest = [r for _, st, r, _ in read() if st == "waiting"]
         if not rest or min(rest) > 660: return
         time.sleep(min(rest) + 5)
 
@@ -1121,6 +1128,7 @@ def main():
     try:
         C.login(); guard("start"); note("=== run", mode, me())
         {"window": window, "war": war, "border": border, "train": training, "close": closing, "hunt": hunt, "spar": spar}.get(mode, routine)()
+        seals(); chests()                                # after every visit: keep seals moving, take any task chest that is ready
         guard("end")
     except Stop as e:
         rc = 1; note("STOP", e); print("stopped:", str(e).split(":")[0])
