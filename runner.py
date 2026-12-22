@@ -635,7 +635,7 @@ def chores():
     mats = sorted((c for c in cards if c["seq"] != keep["seq"] and (c["material"] or (c["q"] in (1, 2) and fresh(c)))), key=lambda c: (c["q"], c["seq"]))
     mats = [str(c["seq"]) for c in mats]
     fed = 0
-    while len(mats) >= 3 and (need > 0 or os.environ.get("FEED_ALL", "1") == "1"):
+    while len(mats) >= 3 and (need > 0 or os.environ.get("FEED_ALL", "0") == "1"):
         size = 3 if need > 0 else min(30, len(mats))
         lst = ",".join(mats[:size])
         p = C.call("/rl_r_next_levelup", 1, SRCBagID=keep["seq"], EATCardsBagIDList=lst)
@@ -645,6 +645,43 @@ def chores():
         if not do("levelup", "/rl_w_next_strengthen", 1, SRCBagID=keep["seq"], EATCardsBagIDList=lst, Quote=attr(tag.group(0), "quote")): break
         mats = mats[size:]; fed += size; need -= 1
     note("chores: practice card", keep["seq"], "fed", fed, "low cards; left", len(mats))
+
+
+def tidy():
+    """Bag clean-up: per card class, feed every unused low card into one spare 4-5 star card of the same class.
+    Low = level 1, never grown or reborn, not worn by either team: characters of 1-2 stars (and material cards),
+    weapons, armour, trinkets and techniques of 1-3 stars.  Cards whose rating is unknown are left alone."""
+    if os.environ.get("TIDY", "1") == "0": return
+    q = stars()
+    nl = C.call("/rl_r_ninjalist", 1)
+    if code(nl) != "0": raise Stop("line-up unreadable")
+    used = {int(v) for v in re.findall(r"<(?:ninjaid|weaponid|armorid|decoratorid|markid|ninjintsu\dseq)>(\d+)<", nl)}
+    cards = []
+    for c in re.findall(r"<card>(.*?)</card>", C.call("/rl_r_next_bag", 1), re.S):
+        t = g(c, "type")
+        if t not in ("1", "2", "3", "4", "6") or gi(c, "seq") in used: continue
+        cards.append({"t": t, "seq": gi(c, "seq"), "q": q.get(("1" if t == "1" else "6" if t == "6" else "e", g(c, "id")), 0), "level": gi(c, "level"),
+                      "plain": gi(c, "starlevel") == 0 and gi(c, "newlife") == 0, "material": t == "1" and g(c, "id").startswith("1000")})
+    total = {}
+    for t in ("1", "2", "3", "4", "6"):
+        top = 2 if t == "1" else 3
+        junk = [c["seq"] for c in sorted(cards, key=lambda c: (c["q"], c["seq"]))
+                if c["t"] == t and c["level"] <= 1 and c["plain"] and (c["material"] or 1 <= c["q"] <= top)]
+        hosts = sorted((c for c in cards if c["t"] == t and c["q"] in (4, 5) and c["level"] < 50 and not c["material"]), key=lambda c: (-c["level"], c["q"], c["seq"]))
+        fed = 0
+        for host in hosts:
+            while len(junk) >= 3:
+                lst = ",".join(str(v) for v in junk[:30])
+                p = C.call("/rl_r_next_levelup", 1, SRCBagID=host["seq"], EATCardsBagIDList=lst)
+                tag = re.search(r"<preview[^>]*>", p)
+                if code(p) != "0" or not tag or attr(tag.group(0), "applied_exp") != attr(tag.group(0), "material_exp"): break   # this card is full: next one
+                x = C.call("/rl_w_next_strengthen", 1, SRCBagID=host["seq"], EATCardsBagIDList=lst, Quote=attr(tag.group(0), "quote"))
+                if code(x) != "0":
+                    note("tidy stop", t, code(x), g(x, "message")); break
+                fed += len(junk[:30]); junk = junk[30:]; bump("tidy")
+            if len(junk) < 3: break
+        total[t] = (fed, len(junk), len(hosts))
+    note("tidy: class -> (fed, low cards left, spare 4-5 star cards available)", total)
 
 
 def drill():
@@ -1111,6 +1148,7 @@ def routine():
     upkeep(tasks); guard("upkeep")
     border(); guard("border2")
     chores(); guard("chores")
+    tidy(); guard("tidy")
     drill(); guard("drill")
     seals(final=True); guard("seals2")
     grow(); guard("grow")
