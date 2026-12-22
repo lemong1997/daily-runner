@@ -671,11 +671,11 @@ def tidy():
     for t in ("1", "2", "3", "4", "6"):
         top = 2 if t == "1" else 3
         junk = [c["seq"] for c in sorted(cards, key=lambda c: (c["q"], c["seq"]))
-                if c["t"] == t and (c["level"] <= 1 or t != "1") and c["plain"] and not c["material"] and 1 <= c["q"] <= top]   # shop-bought material cards stay; gear and techniques of 3 stars or less go whatever their level
+                if c["t"] == t and (t != "1" or (c["level"] <= 1 and c["plain"])) and not c["material"] and 1 <= c["q"] <= top]   # shop-bought material cards stay; gear and techniques of 3 stars or less go whatever their level
         hosts = sorted((c for c in cards if c["t"] == t and c["q"] in (4, 5) and c["level"] < 50 and not c["material"]), key=lambda c: (-c["level"], c["q"], c["seq"]))
         fed = 0
         for host in hosts:
-            while len(junk) >= 3:
+            while junk:
                 lst = ",".join(str(v) for v in junk[:30])
                 p = C.call("/rl_r_next_levelup", 1, SRCBagID=host["seq"], EATCardsBagIDList=lst)
                 tag = re.search(r"<preview[^>]*>", p)
@@ -684,7 +684,7 @@ def tidy():
                 if code(x) != "0":
                     note("tidy stop", t, code(x), g(x, "message")); break
                 fed += len(junk[:30]); junk = junk[30:]; bump("tidy")
-            if len(junk) < 3: break
+            if not junk: break
         total[t] = (fed, len(junk), len(hosts))
     note("tidy: class -> (fed, low cards left, spare 4-5 star cards available)", total)
 
