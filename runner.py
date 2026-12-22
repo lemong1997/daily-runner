@@ -597,7 +597,8 @@ def spare_cards():
     for c in re.findall(r"<card>(.*?)</card>", C.call("/rl_r_next_bag", 1), re.S):
         if g(c, "type") != "1" or gi(c, "seq") in used: continue
         out.append({"seq": gi(c, "seq"), "id": g(c, "id"), "q": q.get(("1", g(c, "id")), 0), "level": gi(c, "level"),
-                    "grow": gi(c, "starlevel"), "life": gi(c, "newlife"), "material": g(c, "id").startswith("1000")})
+                    "grow": gi(c, "starlevel"), "life": gi(c, "newlife"),
+                    "material": g(c, "id").startswith("1000") and 1 <= q.get(("1", g(c, "id")), 0) <= 2})
     pool = [c for c in out if c["q"] == 3 and not c["material"]]
     room = [c for c in pool if c["level"] < 50] or pool    # a card at the level cap cannot take level-ups any more
     keep = max(room, key=lambda c: (c["level"], c["grow"], -c["seq"])) if room else None
@@ -632,7 +633,7 @@ def chores():
         note("refine:", done, "cards (3-star", len(three), ", 4-star used", max(0, len(batch) - len(three)), ")")
     # level-ups: three low cards at a time into the practice card; all 1-2 star spares may go
     need = max(0, 3 - prog.get("20", 0))
-    mats = sorted((c for c in cards if c["seq"] != keep["seq"] and (c["material"] or (c["q"] in (1, 2) and fresh(c)))), key=lambda c: (c["q"], c["seq"]))
+    mats = sorted((c for c in cards if c["seq"] != keep["seq"] and c["q"] in (1, 2) and (c["material"] or fresh(c))), key=lambda c: (c["q"], c["seq"]))   # never a card of 3 stars or more
     mats = [str(c["seq"]) for c in mats]
     fed = 0
     while len(mats) >= 3 and (need > 0 or os.environ.get("FEED_ALL", "0") == "1"):
@@ -661,7 +662,8 @@ def tidy():
         t = g(c, "type")
         if t not in ("1", "2", "3", "4", "6") or gi(c, "seq") in used: continue
         cards.append({"t": t, "seq": gi(c, "seq"), "q": q.get(("1" if t == "1" else "6" if t == "6" else "e", g(c, "id")), 0), "level": gi(c, "level"),
-                      "plain": gi(c, "starlevel") == 0 and gi(c, "newlife") == 0, "material": t == "1" and g(c, "id").startswith("1000")})
+                      "plain": gi(c, "starlevel") == 0 and gi(c, "newlife") == 0,
+                      "material": t == "1" and g(c, "id").startswith("1000") and 1 <= q.get(("1", g(c, "id")), 0) <= 2})
     total = {}
     for t in ("1", "2", "3", "4", "6"):
         top = 2 if t == "1" else 3
