@@ -599,9 +599,12 @@ def spare_cards():
         out.append({"seq": gi(c, "seq"), "id": g(c, "id"), "q": q.get(("1", g(c, "id")), 0), "level": gi(c, "level"),
                     "grow": gi(c, "starlevel"), "life": gi(c, "newlife"),
                     "material": g(c, "id").startswith("1000") and 1 <= q.get(("1", g(c, "id")), 0) <= 2})
-    pool = [c for c in out if c["q"] == 3 and not c["material"]]
-    room = [c for c in pool if c["level"] < 50] or pool    # a card at the level cap cannot take level-ups any more
-    keep = max(room, key=lambda c: (c["level"], c["grow"], -c["seq"])) if room else None
+    keep = None
+    for stars_ in (3, 2, 1):                             # the practice card is always a low card: 3 stars if one is spare, else 2, else 1
+        pool = [c for c in out if c["q"] == stars_]
+        room = [c for c in pool if c["level"] < 50] or pool    # a card at the level cap cannot take level-ups any more
+        if room:
+            keep = max(room, key=lambda c: (c["level"], c["grow"], -c["seq"])); break
     return out, keep
 
 
@@ -614,7 +617,7 @@ def chores():
     prog = progress()
     cards, keep = spare_cards()
     if not keep:
-        note("chores: no spare 3-star card to practise on"); return
+        note("chores: no spare low card to practise on"); return
     for _ in range(max(0, 5 - prog.get("5", 0))):
         x = C.call("/rl_w_star", 1, ReadyCard=keep["seq"], StarStoneID=7, StarStoneNum=1, StarStoneExtID=0, StarStoneExtNum=0)
         bump("grow1", code(x) == "0")
