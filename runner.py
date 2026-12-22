@@ -599,7 +599,8 @@ def spare_cards():
         out.append({"seq": gi(c, "seq"), "id": g(c, "id"), "q": q.get(("1", g(c, "id")), 0), "level": gi(c, "level"),
                     "grow": gi(c, "starlevel"), "life": gi(c, "newlife"), "material": g(c, "id").startswith("1000")})
     pool = [c for c in out if c["q"] == 3 and not c["material"]]
-    keep = max(pool, key=lambda c: (c["level"], c["grow"], -c["seq"])) if pool else None
+    room = [c for c in pool if c["level"] < 50] or pool    # a card at the level cap cannot take level-ups any more
+    keep = max(room, key=lambda c: (c["level"], c["grow"], -c["seq"])) if room else None
     return out, keep
 
 
@@ -900,7 +901,7 @@ def war():
         u = (re.search(r"<user>.*?</user>", x, re.S) or [""])[0] if "<user>" in x else ""
         if gi(u, "restalive", 1) <= 0:
             time.sleep(60); continue                     # never buy lives; wait in case they come back
-        cd = gi(u, "resttime")
+        cd = max(gi(u, "resttime"), gi(u, "fightlefttime"))    # after a lost fight there is a cooldown; attacking into it is never worth it
         if cd > 0:
             time.sleep(min(cd + 1, 120)); continue
         r = C.call("/rl_w_warnew", 4102)                 # plain attack; 4101/4103/4104 cost premium currency and are never used
