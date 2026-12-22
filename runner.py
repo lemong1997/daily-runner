@@ -649,7 +649,7 @@ def chores():
 
 def tidy():
     """Bag clean-up: per card class, feed every unused low card into one spare 4-5 star card of the same class.
-    Low = level 1, never grown or reborn, not worn by either team: characters of 1-2 stars (and material cards),
+    Low = level 1, never grown or reborn, not worn by either team: characters of 1-2 stars (not the shop's material cards),
     weapons, armour, trinkets and techniques of 1-3 stars.  Cards whose rating is unknown are left alone."""
     if os.environ.get("TIDY", "1") == "0": return
     q = stars()
@@ -666,7 +666,7 @@ def tidy():
     for t in ("1", "2", "3", "4", "6"):
         top = 2 if t == "1" else 3
         junk = [c["seq"] for c in sorted(cards, key=lambda c: (c["q"], c["seq"]))
-                if c["t"] == t and c["level"] <= 1 and c["plain"] and (c["material"] or 1 <= c["q"] <= top)]
+                if c["t"] == t and c["level"] <= 1 and c["plain"] and not c["material"] and 1 <= c["q"] <= top]   # shop-bought material cards stay
         hosts = sorted((c for c in cards if c["t"] == t and c["q"] in (4, 5) and c["level"] < 50 and not c["material"]), key=lambda c: (-c["level"], c["q"], c["seq"]))
         fed = 0
         for host in hosts:
